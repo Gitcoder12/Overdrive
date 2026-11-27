@@ -213,3 +213,9 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 ## Author
 
 Dharavath Satvik
+
+---
+
+## Repository navigation
+
+[Alphabetical file index](FILE_INDEX.md)
