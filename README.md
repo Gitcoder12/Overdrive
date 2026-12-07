@@ -1,5 +1,29 @@
 # Overdrive
 
+<!-- BOOK-NAV-START -->
+## Contents
+
+| Chapter | Type |
+|---|---|
+| 01 · [Current Status / Current Version](#current-status-current-version) | Chapter |
+| 02 · [Current capabilities](#current-capabilities) | Chapter |
+| 03 · [How it works](#how-it-works) | Chapter |
+| 04 · [Requirements](#requirements) | Chapter |
+| 05 · [Setup](#setup) | Chapter |
+| 06 · [Run the API](#run-the-api) | Chapter |
+| 07 · [API](#api) | Chapter |
+| 08 · [Health check](#health-check) | Section |
+| 09 · [Analyze a process](#analyze-a-process) | Section |
+| 10 · [Configuration](#configuration) | Chapter |
+| 11 · [Development](#development) | Chapter |
+| 12 · [Current status](#current-status) | Chapter |
+| 13 · [Not yet established](#not-yet-established) | Section |
+| 14 · [Development principles](#development-principles) | Chapter |
+<!-- BOOK-NAV-END -->
+
+---
+
+
 
 ## Current Status / Current Version
 
@@ -214,8 +238,3 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 
 Dharavath Satvik
 
----
-
-## Repository navigation
-
-[Alphabetical file index](FILE_INDEX.md)
