@@ -41,6 +41,7 @@ class Settings(BaseSettings):
         description="Model name; empty = provider default",
     )
     max_tokens: int = Field(default=2000, ge=100, le=8000)
+    provider_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
 
     # --- Provider API Keys ---

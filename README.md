@@ -152,6 +152,7 @@ Configuration is loaded from environment variables (see [.env.example](.env.exam
 | `LLM_PROVIDER` | Provider selection |
 | `LLM_MODEL` | Optional model identifier |
 | `MAX_TOKENS` | Response token budget |
+| `PROVIDER_TIMEOUT_SECONDS` | Per-request provider timeout in seconds (5–120; default 30) |
 | `TEMPERATURE` | Sampling temperature |
 | `ANTHROPIC_API_KEY` | Anthropic credential |
 | `OPENAI_API_KEY` | OpenAI credential |
