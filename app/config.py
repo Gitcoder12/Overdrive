@@ -54,6 +54,15 @@ class Settings(BaseSettings):
     # --- Local / Self-Hosted ---
     ollama_base_url: str = "http://localhost:11434"
 
+    @field_validator("llm_provider")
+    @classmethod
+    def normalize_llm_provider(cls, value: str) -> str:
+        """Normalize provider names so harmless whitespace/case differences do not break startup."""
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("LLM_PROVIDER must not be empty")
+        return normalized
+
     @field_validator("ollama_base_url")
     @classmethod
     def validate_ollama_base_url(cls, value: str) -> str:

@@ -132,3 +132,20 @@ def test_process_data_rejects_non_finite_json_numbers() -> None:
     assert response.status_code == 422
     assert response.json()["detail"][0]["msg"].startswith("Value error")
     assert "input" not in response.json()["detail"][0]
+
+
+def test_oversized_provider_response_is_rejected_before_json_parsing() -> None:
+    fake_llm = MagicMock()
+    fake_llm.name = "fake:model"
+    fake_llm.complete.return_value = _valid_completion() + (" " * (64 * 1024))
+
+    with patch("app.main.get_provider", return_value=fake_llm):
+        response = client.post(
+            "/analyze",
+            json={"process": "Order fulfillment with inventory and dispatch"},
+        )
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "detail": "The LLM provider response exceeded the allowed size."
+    }
