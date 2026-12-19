@@ -24,6 +24,7 @@ MAX_PROCESS_DATA_BYTES = 16 * 1024
 MAX_PROCESS_DATA_DEPTH = 8
 MAX_PROCESS_DATA_NODES = 2_000
 
+
 class RequestBodyLimitMiddleware:
     """Reject oversized HTTP bodies before FastAPI parses JSON."""
 
@@ -44,14 +45,15 @@ class RequestBodyLimitMiddleware:
             if message["type"] != "http.request":
                 continue
 
-            body.extend(message.get("body", b""))
-            if len(body) > self.max_body_bytes:
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > self.max_body_bytes:
                 response = JSONResponse(
                     status_code=413,
                     content={"detail": "Request body exceeds the allowed size."},
                 )
                 await response(scope, receive, send)
                 return
+            body.extend(chunk)
             if not message.get("more_body", False):
                 break
 
@@ -77,6 +79,7 @@ app.add_middleware(
     RequestBodyLimitMiddleware,
     max_body_bytes=MAX_REQUEST_BODY_BYTES,
 )
+
 
 @app.exception_handler(RequestValidationError)
 async def safe_request_validation_error(_request: Any, exc: RequestValidationError) -> JSONResponse:
