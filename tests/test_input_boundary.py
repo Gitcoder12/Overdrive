@@ -47,6 +47,23 @@ def _valid_completion() -> str:
     )
 
 
+def test_oversized_http_body_is_rejected_before_json_parsing() -> None:
+    payload = json.dumps(
+        {
+            "process": "Order fulfillment with inventory and dispatch",
+            "data": {"payload": "x" * (32 * 1024)},
+        }
+    )
+    response = client.post(
+        "/analyze",
+        content=payload,
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {"detail": "Request body exceeds the allowed size."}
+
+
 def test_oversized_process_data_is_rejected_before_provider_call() -> None:
     fake_llm = MagicMock()
     fake_llm.name = "fake:model"
