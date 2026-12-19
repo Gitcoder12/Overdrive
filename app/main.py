@@ -23,6 +23,7 @@ MAX_REQUEST_BODY_BYTES = 32 * 1024
 MAX_PROCESS_DATA_BYTES = 16 * 1024
 MAX_PROCESS_DATA_DEPTH = 8
 MAX_PROCESS_DATA_NODES = 2_000
+MAX_LLM_RESPONSE_BYTES = 64 * 1024
 
 
 class RequestBodyLimitMiddleware:
@@ -295,6 +296,25 @@ async def analyze(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider returned a non-text response.",
+        )
+
+    try:
+        response_bytes = len(text.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        logger.warning("LLM provider %s returned invalid UTF-8 text", llm.name)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The LLM provider returned invalid text.",
+        ) from exc
+    if response_bytes > MAX_LLM_RESPONSE_BYTES:
+        logger.warning(
+            "LLM provider %s response exceeded the %s-byte limit",
+            llm.name,
+            MAX_LLM_RESPONSE_BYTES,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The LLM provider response exceeded the allowed size.",
         )
 
     start_idx = text.find("{")
