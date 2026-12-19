@@ -18,7 +18,7 @@ class AnthropicProvider(LLMProvider):
 
         if not settings.anthropic_api_key:
             raise ValueError("ANTHROPIC_API_KEY required")
-        self._client = Anthropic(api_key=settings.anthropic_api_key)
+        self._client = Anthropic(api_key=settings.anthropic_api_key, timeout=settings.provider_timeout_seconds, max_retries=0)
         self._model = settings.llm_model or "claude-sonnet-4-20250514"
 
     @property
@@ -43,7 +43,7 @@ class OpenAIProvider(LLMProvider):
 
         if not settings.openai_api_key:
             raise ValueError("OPENAI_API_KEY required")
-        self._client = OpenAI(api_key=settings.openai_api_key)
+        self._client = OpenAI(api_key=settings.openai_api_key, timeout=settings.provider_timeout_seconds, max_retries=0)
         self._model = settings.llm_model or "gpt-4o-mini"
 
     @property
@@ -73,6 +73,7 @@ class GoogleProvider(LLMProvider):
         genai.configure(api_key=settings.google_api_key)
         self._genai = genai
         self._model_name = settings.llm_model or "gemini-1.5-flash"
+        self._timeout = settings.provider_timeout_seconds
 
     @property
     def name(self) -> str:
@@ -86,6 +87,7 @@ class GoogleProvider(LLMProvider):
         response = model.generate_content(
             user,
             generation_config={"max_output_tokens": max_tokens},
+            request_options={"timeout": self._timeout},
         )
         return response.text
 
@@ -98,7 +100,7 @@ class GroqProvider(LLMProvider):
 
         if not settings.groq_api_key:
             raise ValueError("GROQ_API_KEY required")
-        self._client = Groq(api_key=settings.groq_api_key)
+        self._client = Groq(api_key=settings.groq_api_key, timeout=settings.provider_timeout_seconds, max_retries=0)
         self._model = settings.llm_model or "llama-3.3-70b-versatile"
 
     @property
@@ -125,7 +127,7 @@ class OllamaProvider(LLMProvider):
 
         self._base_url = settings.ollama_base_url.rstrip("/")
         self._model = settings.llm_model or "llama3.1"
-        self._client = httpx.Client(timeout=120.0)
+        self._client = httpx.Client(timeout=settings.provider_timeout_seconds)
 
     @property
     def name(self) -> str:

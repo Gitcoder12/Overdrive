@@ -231,7 +231,7 @@ async def analyze(
             settings.max_tokens,
         )
     except Exception as exc:
-        logger.exception("LLM call failed for provider %s", llm.name)
+        logger.error("LLM call failed for provider %s (%s)", llm.name, type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The configured LLM provider request failed.",
