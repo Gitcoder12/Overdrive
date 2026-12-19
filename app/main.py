@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 from app.llm import LLMProvider, get_provider
@@ -57,7 +57,7 @@ class RequestBodyLimitMiddleware:
 
         replayed = False
 
-        async def replay_receive() -> dict[str, object]:
+        async def replay_receive() -> Message:
             nonlocal replayed
             if not replayed:
                 replayed = True
