@@ -172,6 +172,8 @@ The local service is available at http://127.0.0.1:8000.
 
 ## API
 
+See [practical use cases](docs/USE_CASES.md) for runnable request examples across order fulfillment, manufacturing, IT support, university admissions, and software delivery.
+
 ### Health check
 
 ~~~bash
