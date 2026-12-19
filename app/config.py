@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 from functools import lru_cache
+from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger("Overdrive.Config")
@@ -52,6 +53,31 @@ class Settings(BaseSettings):
 
     # --- Local / Self-Hosted ---
     ollama_base_url: str = "http://localhost:11434"
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def validate_ollama_base_url(cls, value: str) -> str:
+        """Accept only safe HTTP(S) base URLs without embedded credentials."""
+        value = value.strip()
+        try:
+            parsed = urlsplit(value)
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("OLLAMA_BASE_URL must be a valid HTTP(S) URL") from exc
+
+        if (
+            parsed.scheme.lower() not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "OLLAMA_BASE_URL must use HTTP(S), include a host, "
+                "and omit credentials, query strings, and fragments"
+            )
+        return value
 
     @model_validator(mode="after")
     def validate_api_keys(self) -> Settings:
