@@ -19,6 +19,7 @@
 | 12 · [Current status](#current-status) | Chapter |
 | 13 · [Not yet established](#not-yet-established) | Section |
 | 14 · [Development principles](#development-principles) | Chapter |
+| 15 · [Engineering magazines & research journals](#engineering-magazines--research-journals) | Reference |
 <!-- BOOK-NAV-END -->
 
 ---
