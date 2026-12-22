@@ -273,3 +273,16 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 
 Dharavath Satvik
 
+## Engineering magazines & research journals
+
+**Engineering and practitioner magazines**
+- [MIT Technology Review](https://www.technologyreview.com/) — applied AI and emerging technology.
+- [IEEE Spectrum](https://spectrum.ieee.org/) — engineering, automation, computing and industrial technology.
+- [ACM Queue](https://queue.acm.org/) — dependable software systems and engineering practice.
+
+**Peer-reviewed research**
+- [Decision Support Systems](https://www.sciencedirect.com/journal/decision-support-systems) — decision-support methods and information systems.
+- [IEEE Transactions on Engineering Management](https://ieeexplore.ieee.org/xpl/RecentIssue.jsp?punumber=17) — technology and engineering management.
+- [IEEE Transactions on Software Engineering](https://www.computer.org/csdl/journal/ts) — software systems and evaluation methods.
+
+**Reading rule:** separate reported trends from validated operational evidence. Do not use articles or model-generated estimates as proof of process savings, ROI or bottleneck accuracy.
