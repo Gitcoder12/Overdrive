@@ -50,3 +50,12 @@ def test_get_provider_groq_no_key() -> None:
     settings.groq_api_key = None
     with pytest.raises(ValueError, match="GROQ_API_KEY"):
         get_provider(settings)
+
+
+def test_provider_timeout_setting_is_bounded() -> None:
+    """Provider calls must have a finite, configurable timeout."""
+    with pytest.raises(ValueError):
+        Settings(provider_timeout_seconds=4)
+    with pytest.raises(ValueError):
+        Settings(provider_timeout_seconds=121)
+    assert Settings(provider_timeout_seconds=17).provider_timeout_seconds == 17

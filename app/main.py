@@ -5,35 +5,96 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import Settings, get_settings
 from app.llm import LLMProvider, get_provider
+from app.safety import evaluate_request_safety
+from app.telemetry import TRACE_SCHEMA_VERSION, WorkflowTrace, trace_store
+from app.ui import WORKBENCH_HTML
 
 logger = logging.getLogger(__name__)
 
+MAX_REQUEST_BODY_BYTES = 32 * 1024
 MAX_PROCESS_DATA_BYTES = 16 * 1024
 MAX_PROCESS_DATA_DEPTH = 8
 MAX_PROCESS_DATA_NODES = 2_000
+MAX_LLM_RESPONSE_BYTES = 64 * 1024
+
+
+class RequestBodyLimitMiddleware:
+    """Reject oversized HTTP bodies before FastAPI parses JSON."""
+
+    def __init__(self, app: ASGIApp, max_body_bytes: int) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                continue
+
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > self.max_body_bytes:
+                response = JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request body exceeds the allowed size."},
+                )
+                await response(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        replayed = False
+
+        async def replay_receive() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
 
 app = FastAPI(
     title="Overdrive",
-    description="AI-powered field intelligence and optimization engine",
-    version="0.1.0",
+    description="Safety-gated, schema-validated operational bottleneck intelligence engine",
+    version="1.0.0",
 )
+
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    max_body_bytes=MAX_REQUEST_BODY_BYTES,
+)
+
 
 @app.exception_handler(RequestValidationError)
 async def safe_request_validation_error(_request: Any, exc: RequestValidationError) -> JSONResponse:
     """Return safe validation metadata without echoing untrusted input values."""
     errors = [
         {
-            "loc": [str(part) if not isinstance(part, (str, int)) else part for part in error.get("loc", ())],
+            "loc": [
+                str(part) if not isinstance(part, (str, int)) else part
+                for part in error.get("loc", ())
+            ],
             "msg": str(error.get("msg", "Invalid request")),
             "type": str(error.get("type", "value_error")),
         }
@@ -60,8 +121,10 @@ def _validate_bounded_json(value: Any) -> Any:
             stack.extend((item, depth + 1) for item in current.values())
         elif isinstance(current, list):
             stack.extend((item, depth + 1) for item in current)
-        elif current is None or isinstance(current, (str, bool, int)) or (
-            isinstance(current, float) and math.isfinite(current)
+        elif (
+            current is None
+            or isinstance(current, (str, bool, int))
+            or (isinstance(current, float) and math.isfinite(current))
         ):
             continue
         else:
@@ -94,7 +157,9 @@ class AnalyzeRequest(BaseModel):
 
     @field_validator("data")
     @classmethod
-    def process_data_must_be_bounded_json(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def process_data_must_be_bounded_json(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
         if value is not None:
             _validate_bounded_json(value)
         return value
@@ -130,6 +195,7 @@ class AnalyzeResponse(BaseModel):
     provider: str = Field(min_length=1)
     bottlenecks: list[Bottleneck] = Field(min_length=3, max_length=7)
     summary: str = Field(min_length=1, max_length=2000)
+    trace: WorkflowTrace | None = None
 
     @field_validator("summary")
     @classmethod
@@ -186,13 +252,30 @@ Rules:
 """
 
 
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+async def workbench() -> HTMLResponse:
+    """Serve the interactive Overdrive process-analysis workbench."""
+    return HTMLResponse(content=WORKBENCH_HTML)
+
+
 @app.get("/health")
 async def health(settings: Settings = Depends(get_settings)) -> dict[str, str]:  # noqa: B008
     """Health check and active provider."""
     return {
         "status": "ok",
         "service": "overdrive",
+        "version": settings.app_version,
         "provider": settings.llm_provider,
+        "action_mode": "advisory_only",
+    }
+
+
+@app.get("/traces")
+async def recent_traces(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    """Return recent sanitized workflow telemetry traces."""
+    return {
+        "schema_version": TRACE_SCHEMA_VERSION,
+        "traces": [trace.model_dump() for trace in trace_store.recent(limit=limit)],
     }
 
 
@@ -205,15 +288,8 @@ async def analyze(
     req: AnalyzeRequest,
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> AnalyzeResponse:
-    """Analyze a process with the configured LLM provider."""
-    try:
-        llm: LLMProvider = get_provider(settings)
-    except (ValueError, RuntimeError) as exc:
-        logger.warning("LLM provider configuration is unavailable: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The configured LLM provider is unavailable or incorrectly configured.",
-        ) from exc
+    """Analyze a process with safety gating, strict schema validation, and trace telemetry."""
+    started = time.perf_counter()
 
     # JSON encoding preserves the boundary even when process text contains
     # strings that resemble XML tags or prompt delimiters.
@@ -222,6 +298,52 @@ async def analyze(
         ensure_ascii=False,
         allow_nan=False,
     )
+    input_bytes = len(user_message.encode("utf-8"))
+    serialized_data = (
+        json.dumps(req.data, ensure_ascii=False, allow_nan=False) if req.data is not None else None
+    )
+    safety = evaluate_request_safety(req.process, serialized_data)
+    if not safety.allowed:
+        trace_store.record(
+            WorkflowTrace(
+                provider=settings.llm_provider,
+                safety_status=safety.status,
+                risk_flags=safety.risk_flags,
+                status="blocked",
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                input_bytes=input_bytes,
+                output_bytes=0,
+                bottleneck_count=0,
+            )
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=safety.block_reason or "Request blocked by safety gate.",
+        )
+
+    def _record_error_trace(provider_label: str, output_bytes: int = 0) -> None:
+        trace_store.record(
+            WorkflowTrace(
+                provider=provider_label,
+                safety_status=safety.status,
+                risk_flags=safety.risk_flags,
+                status="error",
+                duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                input_bytes=input_bytes,
+                output_bytes=output_bytes,
+                bottleneck_count=0,
+            )
+        )
+
+    try:
+        llm: LLMProvider = get_provider(settings)
+    except (ValueError, RuntimeError) as exc:
+        logger.warning("LLM provider configuration is unavailable: %s", exc)
+        _record_error_trace(settings.llm_provider)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The configured LLM provider is unavailable or incorrectly configured.",
+        ) from exc
 
     try:
         text = await run_in_threadpool(
@@ -231,7 +353,8 @@ async def analyze(
             settings.max_tokens,
         )
     except Exception as exc:
-        logger.exception("LLM call failed for provider %s", llm.name)
+        logger.error("LLM call failed for provider %s (%s)", llm.name, type(exc).__name__)
+        _record_error_trace(llm.name)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The configured LLM provider request failed.",
@@ -242,6 +365,25 @@ async def analyze(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider returned a non-text response.",
+        )
+
+    try:
+        response_bytes = len(text.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        logger.warning("LLM provider %s returned invalid UTF-8 text", llm.name)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The LLM provider returned invalid text.",
+        ) from exc
+    if response_bytes > MAX_LLM_RESPONSE_BYTES:
+        logger.warning(
+            "LLM provider %s response exceeded the %s-byte limit",
+            llm.name,
+            MAX_LLM_RESPONSE_BYTES,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The LLM provider response exceeded the allowed size.",
         )
 
     start_idx = text.find("{")
@@ -283,10 +425,24 @@ async def analyze(
         )
 
     try:
-        return AnalyzeResponse.model_validate({**parsed, "provider": llm.name})
+        validated = AnalyzeResponse.model_validate({**parsed, "provider": llm.name})
     except (TypeError, ValueError) as exc:
         logger.warning("LLM provider %s returned an invalid response schema", llm.name)
+        _record_error_trace(llm.name, output_bytes=response_bytes)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider response did not match the required schema.",
         ) from exc
+
+    trace = WorkflowTrace(
+        provider=llm.name,
+        safety_status=safety.status,
+        risk_flags=safety.risk_flags,
+        status="ok",
+        duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
+        input_bytes=input_bytes,
+        output_bytes=response_bytes,
+        bottleneck_count=len(validated.bottlenecks),
+    )
+    trace_store.record(trace)
+    return validated.model_copy(update={"trace": trace})
