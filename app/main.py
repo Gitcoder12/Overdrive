@@ -18,7 +18,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.config import Settings, get_settings
 from app.llm import LLMProvider, get_provider
 from app.safety import evaluate_request_safety
-from app.telemetry import TRACE_SCHEMA_VERSION, WorkflowTrace, trace_store
+from app.telemetry import (
+    TRACE_SCHEMA_VERSION,
+    WorkflowTrace,
+    to_otel_genai_attributes,
+    trace_store,
+)
 from app.ui import WORKBENCH_HTML
 
 logger = logging.getLogger(__name__)
@@ -271,11 +276,23 @@ async def health(settings: Settings = Depends(get_settings)) -> dict[str, str]: 
 
 
 @app.get("/traces")
-async def recent_traces(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
-    """Return recent sanitized workflow telemetry traces."""
+async def recent_traces(
+    limit: int = Query(default=20, ge=1, le=100),
+    provider: str | None = Query(default=None, max_length=80),
+    status_filter: Literal["ok", "blocked", "error"] | None = Query(default=None, alias="status"),
+    output_format: Literal["json", "otel"] = Query(default="json", alias="format"),
+) -> dict[str, Any]:
+    """Return recent sanitized workflow telemetry traces (JSON or OpenTelemetry GenAI attributes)."""
+    traces = trace_store.recent(limit=limit, provider=provider, status=status_filter)
+    if output_format == "otel":
+        return {
+            "schema_version": TRACE_SCHEMA_VERSION,
+            "format": "opentelemetry_genai",
+            "spans": [to_otel_genai_attributes(trace) for trace in traces],
+        }
     return {
         "schema_version": TRACE_SCHEMA_VERSION,
-        "traces": [trace.model_dump() for trace in trace_store.recent(limit=limit)],
+        "traces": [trace.model_dump() for trace in traces],
     }
 
 

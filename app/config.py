@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     # --- Local / Self-Hosted ---
     ollama_base_url: str = "http://localhost:11434"
 
+    # --- Telemetry Storage ---
+    trace_db_path: str = Field(
+        default="",
+        description="Optional SQLite file path for persistent traces; empty uses in-memory ring buffer",
+    )
+    trace_max_rows: int = Field(default=10_000, ge=100, le=500_000)
+
     @field_validator("llm_provider")
     @classmethod
     def normalize_llm_provider(cls, value: str) -> str:
