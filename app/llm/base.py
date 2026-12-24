@@ -8,6 +8,7 @@ Swap providers via LLM_PROVIDER env var.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 from app.config import Settings
 
@@ -31,25 +32,24 @@ def get_provider(settings: Settings) -> LLMProvider:
     """Factory: return provider based on settings.llm_provider."""
     from app.llm.providers import (
         AnthropicProvider,
+        DemoProvider,
         GoogleProvider,
         GroqProvider,
         OllamaProvider,
         OpenAIProvider,
     )
 
-    registry: dict[str, type[LLMProvider]] = {
+    registry: dict[str, Callable[[Settings], LLMProvider]] = {
         "anthropic": AnthropicProvider,
         "openai": OpenAIProvider,
         "google": GoogleProvider,
         "groq": GroqProvider,
         "ollama": OllamaProvider,
+        "demo": DemoProvider,
     }
 
     key = settings.llm_provider.lower()
     if key not in registry:
-        raise ValueError(
-            f"Unknown provider '{key}'. "
-            f"Choose from: {', '.join(registry)}"
-        )
+        raise ValueError(f"Unknown provider '{key}'. Choose from: {', '.join(registry)}")
 
     return registry[key](settings)
