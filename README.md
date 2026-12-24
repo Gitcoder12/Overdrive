@@ -1,5 +1,4 @@
-# Overdrive
-
+# Overdrive Theta
 
 ## Current Status / Current Version
 
@@ -11,9 +10,9 @@
 
 **Verification still required:** run the test suite and exercise each configured provider before claiming provider-level compatibility or production readiness.
 
-**An AI-assisted process-analysis API for investigating operational bottlenecks.**
+**Overdrive Theta is an AI-assisted process-analysis API for investigating operational bottlenecks.**
 
-Overdrive accepts a process description and optional structured data, sends the bounded input to a configured language-model provider, and returns a validated, ranked list of candidate bottlenecks with root-cause hypotheses and proposed fixes.
+It accepts a process description and optional structured data, sends the bounded input to a configured language-model provider, and returns a validated, ranked list of candidate bottlenecks with root-cause hypotheses and proposed fixes.
 
 The current repository is an early API MVP. It is not yet a general-purpose autonomous optimization platform, and it does not execute changes in external systems.
 
@@ -121,8 +120,8 @@ Returns service status and the configured provider name. It does not establish t
 ### Analyze a process
 
 ```bash
-curl -X POST http://127.0.0.1:8000/analyze \
-  -H "Content-Type: application/json" \
+curl -X POST http://127.0.0.1:8000/analyze \\
+  -H "Content-Type: application/json" \\
   -d '{
     "process": "Describe how incoming customer support requests are assigned and resolved.",
     "data": {
