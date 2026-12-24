@@ -1,275 +1,100 @@
 # Overdrive
 
-<!-- BOOK-NAV-START -->
-## Contents
+**Safety-gated, schema-validated operational bottleneck intelligence engine.**
 
-| Chapter | Type |
-|---|---|
-| 01 · [Current Status / Current Version](#current-status-current-version) | Chapter |
-| 02 · [Current capabilities](#current-capabilities) | Chapter |
-| 03 · [How it works](#how-it-works) | Chapter |
-| 04 · [Requirements](#requirements) | Chapter |
-| 05 · [Setup](#setup) | Chapter |
-| 06 · [Run the API](#run-the-api) | Chapter |
-| 07 · [API](#api) | Chapter |
-| 08 · [Health check](#health-check) | Section |
-| 09 · [Analyze a process](#analyze-a-process) | Section |
-| 10 · [Configuration](#configuration) | Chapter |
-| 11 · [Development](#development) | Chapter |
-| 12 · [Current status](#current-status) | Chapter |
-| 13 · [Not yet established](#not-yet-established) | Section |
-| 14 · [Development principles](#development-principles) | Chapter |
-<!-- BOOK-NAV-END -->
+Overdrive accepts an operational workflow description and optional structured telemetry JSON, runs a deterministic pre-flight safety gate, queries a pluggable LLM (or local zero-key demo) provider, enforces strict Pydantic output contracts, and returns a ranked bottleneck report with versioned workflow telemetry.
 
----
+```mermaid
+flowchart LR
+    UI["Web Workbench (GET /) / API Client"] --> MW["32 KiB Body Limit Middleware"]
+    MW --> VAL["Bounded JSON & Schema Validation"]
+    VAL --> GATE["Pre-Flight Safety Gate (Secret Block + Injection Flag + Advisory-Only)"]
+    GATE --> PROV["Pluggable Provider (Anthropic / OpenAI / Google GenAI / Groq / Ollama / Demo)"]
+    PROV --> PARSE["Strict Single-JSON + Pydantic Rank Contract"]
+    PARSE --> TRACE["Versioned Trace Store (GET /traces)"]
+    TRACE --> OUT["Ranked Bottleneck Report"]
+```
 
+## Key Capabilities (`v1.0.0`)
 
+- **Interactive Web Workbench (`GET /`)**: Try preset real-world operational pipelines (E-Commerce Fulfillment, SaaS CI/CD Release, Enterprise Support Desk) or paste custom workflows with zero frontend build step.
+- **Zero-Key Runnable Demo Mode (`LLM_PROVIDER=demo`)**: Deterministic local heuristic provider (`demo:heuristic-v1`) so anyone can exercise the full API, safety gate, and trace pipeline immediately without configuring external API keys.
+- **Pluggable Multi-Provider Layer**: Supports **Anthropic**, **OpenAI**, **Google Gemini (`google-genai` SDK)**, **Groq**, **local Ollama**, and **`demo`**.
+- **Pre-Flight Safety Gate (`app/safety.py`)**: Blocks embedded API keys/private keys before external dispatch, flags prompt-injection patterns in telemetry, and strictly enforces `advisory_only` non-execution mode.
+- **Defense-in-Depth Input & Output Contracts**:
+  - 32 KiB raw HTTP body cap before JSON parsing (`RequestBodyLimitMiddleware`).
+  - Bounded structured data (`<= 16 KiB`, max depth `8`, max `2,000` JSON nodes).
+  - Prompt/data JSON isolation so user text cannot forge prompt delimiters.
+  - Strict single-JSON-object decoding and contiguous `1..N` (`3..7`) ranked Pydantic response validation.
+- **Versioned Workflow Telemetry (`app/telemetry.py`, `GET /traces`)**: Records sanitized execution traces (`schema_version: "1.0"`, `trace_id`, latency `duration_ms`, byte counts, safety status, risk flags) in a bounded ring buffer without storing raw secrets.
 
-## Current Status / Current Version
+## Quickstart (Zero API Keys Required)
 
-**Early API MVP — version not stated in README**
+### Run Locally
 
-**Implemented according to README:** FastAPI health and process-analysis endpoints; bounded request validation; configurable provider settings; structured model response validation; ranked bottleneck reports with hypotheses and proposed fixes.
-
-**Known limitations:** it does not execute changes in external systems. Schema validation does not establish that model-generated explanations, confidence values or ROI estimates are factually correct. Recommendations require human review and operational measurement.
-
-**Verification still required:** run the test suite and exercise each configured provider before claiming provider-level compatibility or production readiness.
-
-**An AI-assisted process-analysis API for investigating operational bottlenecks.**
-
-Overdrive accepts a process description and optional structured data, sends that bounded input to a configured language-model provider, and returns a validated, ranked set of candidate bottlenecks with root-cause hypotheses and proposed fixes.
-
-**Current stage:** an early API MVP. Overdrive does not yet connect to live operational systems, independently verify its hypotheses, or execute process changes.
-
-## Why these features were chosen
-
-Overdrive is designed as a controlled analysis pipeline rather than an autonomous agent with unrestricted access to business systems.
-
-| Feature | Why we chose it | Trade-off / boundary |
-|---|---|---|
-| FastAPI service boundary | Gives the analysis engine a clear HTTP contract and makes it straightforward to integrate with dashboards, scripts and future clients. | The current MVP exposes a small API, not a complete operations platform or user-facing dashboard. |
-| Provider abstraction | A common complete() interface allows the application to switch between supported model providers without rewriting the analysis endpoint. | Provider SDKs, credentials, model behavior, latency and cost still differ. A common interface does not make outputs equivalent. |
-| Remote and local provider adapters | Supports hosted models as well as a local Ollama endpoint, giving development and deployment more flexibility. | Local inference depends on the user's machine, installed model and Ollama service. Remote providers require valid credentials and network access. |
-| Structured request validation | Rejects malformed process descriptions and unexpected request fields before they reach the model. | Valid input structure does not mean the process description itself is complete or factually correct. |
-| Bounded process data | Limits serialized data to 16 KiB, nesting to 8 levels and traversal to 2,000 values. This reduces accidental oversized or pathological payloads. | These are defensive request limits, not a substitute for authentication, rate limiting or infrastructure-level abuse protection. |
-| Prompt/data separation | Serializes the user's process description and data as a JSON payload and explicitly treats them as untrusted data. This helps resist instruction-like text embedded in business data. | Prompt-injection defenses are layered mitigations, not a guarantee that a model will always follow the intended instructions. |
-| Strict response schema | Pydantic validates required fields, severity values, confidence bounds, text lengths and a contiguous 1-to-7 rank sequence. | Schema-valid JSON can still contain incorrect analysis. Structural validity is not factual verification. |
-| Ranked bottlenecks | Gives teams a prioritised shortlist rather than an unstructured block of model-generated prose. | The ranking is the model's judgement based on supplied context; it is not a measured operational ranking. |
-| Explicit uncertainty and ROI handling | The prompt asks the model to distinguish observations from hypotheses and use Requires measurement when evidence cannot support an ROI estimate. | The API does not calculate savings or validate ROI against real operational data. |
-| Safe API errors | Returns generic provider-configuration and upstream-failure messages to clients while retaining diagnostic details in server logs. | Operators still need secure log handling, monitoring and deployment-level observability. |
-| Health endpoint | Lets a deployment check whether the API process is responding and see the selected provider. | It does not perform a live upstream model request and therefore does not prove provider availability. |
-
-## How it works
-
-~~~text
-Process description + optional structured data
-                    |
-                    v
-         Request and size validation
-                    |
-                    v
-        JSON-encoded untrusted payload
-                    |
-                    v
-        Configured LLM provider adapter
-                    |
-                    v
-          Model-generated JSON text
-                    |
-                    v
-        JSON parsing + Pydantic schema
-                    |
-                    v
-       Ranked candidate bottleneck report
-~~~
-
-The system asks the model to separate evidence in the supplied input from hypotheses that need investigation. It must not invent measurements, benchmarks, savings or ROI. When the supplied evidence is insufficient, the requested ROI value is Requires measurement.
-
-## Current capabilities
-
-- FastAPI health and process-analysis endpoints.
-- Provider selection through environment configuration.
-- Provider adapters for Anthropic, OpenAI, Google Gemini, Groq and Ollama.
-- Request validation and bounded JSON input.
-- Prompt/data separation for user-supplied process text and data.
-- Strict schema validation for model-generated bottleneck reports.
-- Three to seven ranked bottlenecks, each with severity, root-cause hypothesis, proposed fix, ROI text and confidence.
-- Generic client-facing errors for provider configuration and upstream request failures.
-
-Provider availability depends on the selected adapter, installed SDK, credentials, model access and (for Ollama) a reachable local service.
-
-## Requirements
-
-- Python 3.11+
-- A configured provider and its credentials, or a running Ollama service with a compatible local model
-- Network access for remote providers
-
-## Setup
-
-~~~bash
+```bash
 git clone https://github.com/Gitcoder12/Overdrive.git
 cd Overdrive
 python -m venv .venv
-~~~
-
-Activate the environment:
-
-~~~bash
-# macOS / Linux
-source .venv/bin/activate
-
-# Windows PowerShell
-.venv\Scripts\Activate.ps1
-~~~
-
-Install the package and development dependencies:
-
-~~~bash
-python -m pip install --upgrade pip
+# Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-~~~
 
-Create the local environment file:
+# Launch with built-in demo provider (or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GOOGLE_API_KEY)
+LLM_PROVIDER=demo uvicorn app.main:app --reload
+```
 
-~~~bash
-# macOS / Linux
-cp .env.example .env
+Open:
+- **Interactive Workbench:** `http://127.0.0.1:8000/`
+- **OpenAPI / Swagger UI:** `http://127.0.0.1:8000/docs`
+- **Health Check:** `http://127.0.0.1:8000/health`
+- **Recent Sanitized Traces:** `http://127.0.0.1:8000/traces`
 
-# Windows PowerShell
-Copy-Item .env.example .env
-~~~
+### Run with Docker
 
-Edit .env and configure LLM_PROVIDER, the matching API key (if required), and optionally LLM_MODEL. Never commit real credentials.
+```bash
+docker build -t overdrive .
+docker run -p 8000:8000 -e LLM_PROVIDER=demo overdrive
+```
 
-## Configuration
+## API Usage
 
-| Variable | Purpose |
-|---|---|
-| LLM_PROVIDER | anthropic, openai, google, groq or ollama |
-| LLM_MODEL | Optional model identifier; an adapter default is used when empty |
-| MAX_TOKENS | Maximum completion token budget (100–8,000) |
-| PROVIDER_TIMEOUT_SECONDS | Per-request provider timeout in seconds (5–120; default 30) |
-| TEMPERATURE | Declared in application settings, but not currently passed to provider adapters; changing it has no effect yet |
-| ANTHROPIC_API_KEY | Anthropic credential |
-| OPENAI_API_KEY | OpenAI credential |
-| GOOGLE_API_KEY | Google credential |
-| GROQ_API_KEY | Groq credential |
-| OLLAMA_BASE_URL | Local Ollama service URL |
-| DEBUG | Debug setting |
-
-Only the API key for the selected remote provider is required. Ollama does not require a provider API key. The default model is adapter-specific; setting LLM_MODEL overrides it.
-
-## Run the API
-
-~~~bash
-uvicorn app.main:app --reload
-~~~
-
-The local service is available at http://127.0.0.1:8000.
-
-- Swagger UI: http://127.0.0.1:8000/docs
-- OpenAPI schema: http://127.0.0.1:8000/openapi.json
-
-## API
-
-See [practical use cases](docs/USE_CASES.md) for runnable request examples across order fulfillment, manufacturing, IT support, university admissions, and software delivery.
-
-### Health check
-
-~~~bash
-curl http://127.0.0.1:8000/health
-~~~
-
-Returns the API process status and configured provider name. It does **not** make a test call to the upstream model provider.
-
-### Analyze a process
-
-~~~bash
+```bash
 curl -X POST http://127.0.0.1:8000/analyze \
   -H "Content-Type: application/json" \
   -d '{
-    "process": "Describe how incoming customer support requests are assigned and resolved.",
-    "data": {
-      "daily_requests": 500,
-      "agents": 12,
-      "average_resolution_hours": 18
-    }
+    "process": "E-commerce fulfillment: nightly batch inventory sync, manual QA at 2 stations, carrier handoff.",
+    "data": {"daily_orders": 1450, "qa_stations": 2, "avg_ship_hours": 19.2}
   }'
-~~~
+```
 
-Request constraints:
+See [docs/USE_CASES.md](docs/USE_CASES.md) for additional domain scenarios across fulfillment, manufacturing, IT support, admissions, and software delivery.
 
-- process: 10–5,000 characters, with at least 10 non-whitespace characters.
-- data: optional JSON object, limited to 16 KiB after serialization, 8 nesting levels and 2,000 values.
-- Unknown top-level request fields are rejected.
+## Configuration
 
-A successful response contains:
+| Variable | Description | Default |
+|---|---|---|
+| `LLM_PROVIDER` | `anthropic`, `openai`, `google`, `groq`, `ollama`, or `demo` | `anthropic` |
+| `LLM_MODEL` | Optional model override (e.g., `gemini-2.5-flash`, `gpt-4o-mini`) | Adapter default |
+| `MAX_TOKENS` | Completion token cap (`100`–`8000`) | `2000` |
+| `PROVIDER_TIMEOUT_SECONDS` | Per-request timeout (`5`–`120`s) | `30.0` |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GOOGLE_API_KEY` / `GROQ_API_KEY` | Provider credentials (only required for the selected remote provider) | `None` |
+| `OLLAMA_BASE_URL` | Validated HTTP(S) Ollama host URL | `http://localhost:11434` |
 
-- provider: selected provider/model label.
-- summary: concise overview.
-- bottlenecks: 3–7 ranked entries. Each includes rank, name, severity, root_cause, fix, roi_estimate and confidence.
+## Testing & Code Quality
 
-Ranks must be unique, ascending and contiguous from 1. Severity is high, medium or low; confidence must be between 0.0 and 1.0.
-
-## Interpreting the result responsibly
-
-Overdrive produces **candidate explanations**, not established root causes.
-
-1. Check which statements are directly supported by the supplied process data.
-2. Treat root-cause descriptions and fixes as hypotheses.
-3. Collect operational measurements before accepting a proposed intervention.
-4. Establish a baseline and compare outcomes after a controlled change.
-5. Do not treat model confidence as a statistically calibrated probability.
-6. Do not treat roi_estimate as a financial forecast. If evidence is missing, measure before estimating.
-
-The API validates the response structure; it cannot guarantee that a model-generated explanation, confidence value, priority or recommendation is correct.
-
-## Tests and development
-
-Run the test suite:
-
-~~~bash
-pytest
-~~~
-
-The current tests cover API validation, response-schema rejection, provider failures, bounded input and prompt/data separation. They use mocked model responses; they do not benchmark real provider quality or prove real-world bottleneck accuracy.
-
-Optional quality checks:
-
-~~~bash
-ruff check .
+```bash
+pytest -v
+ruff check app tests
 mypy app
-~~~
+```
 
-## Current limitations and next engineering milestones
+## Engineering Boundaries
 
-Not yet established or implemented:
-
-- Accuracy across representative real-world process benchmarks.
-- Measured operational savings, ROI or throughput improvements.
-- Live integrations with ERP, CRM, ticketing, warehouse or telemetry systems.
-- Autonomous investigation, approvals or execution of process changes.
-- Persistent analysis history, user accounts, authentication and role-based access.
-- Production rate limiting, quotas, provider retries and comprehensive observability.
-- Calibrated confidence estimates and independent evidence verification.
-- Robustness across all providers, models and process domains.
-
-These are potential future milestones, not shipped features.
-
-## Development principles
-
-- Prefer evidence-backed claims over model confidence or persuasive prose.
-- Treat external process descriptions and data as untrusted input.
-- Bound requests and validate model output before returning it.
-- Keep provider integration replaceable and the API contract explicit.
-- Measure operational outcomes before claiming optimization or ROI.
-- Add autonomy only after reliable evaluation, approval and rollback mechanisms exist.
+- Overdrive produces **candidate root-cause hypotheses**, not verified operational facts or financial forecasts; unsupported ROI estimates default to `"Requires measurement"`.
+- External actuation is intentionally disabled (`action_mode: "advisory_only"`).
+- `LLM_PROVIDER=demo` is a deterministic heuristic analyzer for reproducible local testing and UI demos; configure a hosted or local LLM provider for deep domain synthesis.
 
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
-
-## Author
-
-Dharavath Satvik
-

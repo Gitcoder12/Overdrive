@@ -29,13 +29,13 @@ class Settings(BaseSettings):
 
     # --- Core App Settings ---
     app_name: str = "Overdrive"
-    app_version: str = "0.1.0"
+    app_version: str = "1.0.0"
     debug: bool = False
 
     # --- LLM Configuration ---
     llm_provider: str = Field(
         default="anthropic",
-        description="anthropic | openai | google | groq | ollama",
+        description="anthropic | openai | google | groq | ollama | demo",
     )
     llm_model: str = Field(
         default="",
