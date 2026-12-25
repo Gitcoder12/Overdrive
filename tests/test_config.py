@@ -34,7 +34,6 @@ def test_api_keys_optional() -> None:
     assert settings.groq_api_key is None
 
 
-
 @pytest.mark.parametrize(
     "url",
     [

@@ -8,9 +8,11 @@ Never silently switches or falls back between providers.
 from __future__ import annotations
 
 import json
+import math
+import random
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -116,11 +118,49 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
     return round(sorted_values[idx], 2)
 
 
+@dataclass(frozen=True)
+class PricingSpec:
+    """Reference per-1M-token USD pricing for Cost-Per-Valid-Response (CPVR) estimation."""
+
+    input_per_1m_usd: float
+    output_per_1m_usd: float
+
+
+DEFAULT_PROVIDER_PRICING: dict[str, PricingSpec] = {
+    "demo": PricingSpec(0.0, 0.0),
+    "ollama": PricingSpec(0.0, 0.0),
+    "google": PricingSpec(0.15, 0.60),
+    "openai": PricingSpec(0.15, 0.60),
+    "anthropic": PricingSpec(3.00, 15.00),
+    "groq": PricingSpec(0.05, 0.08),
+}
+
+
+def estimate_token_count(text: str) -> int:
+    """Deterministic lightweight token approximation (~4 chars/token) when API usage is absent."""
+    if not text:
+        return 0
+    return max(1, (len(text.encode("utf-8")) + 3) // 4)
+
+
+def _resolve_pricing(
+    provider_name: str, pricing_overrides: Mapping[str, PricingSpec] | None = None
+) -> PricingSpec:
+    prefix = provider_name.split(":", 1)[0].strip().lower()
+    if pricing_overrides:
+        if provider_name in pricing_overrides:
+            return pricing_overrides[provider_name]
+        if prefix in pricing_overrides:
+            return pricing_overrides[prefix]
+    return DEFAULT_PROVIDER_PRICING.get(prefix, PricingSpec(0.0, 0.0))
+
+
 def run_provider_benchmark(
     providers: Sequence[LLMProvider],
     *,
     tasks: Sequence[BenchmarkTask] = DEFAULT_BENCHMARK_TASKS,
     max_tokens: int = 1200,
+    pricing: Mapping[str, PricingSpec] | None = None,
 ) -> dict[str, Any]:
     """Benchmark multiple providers fairly across identical process-analysis tasks."""
     if not providers:
@@ -134,6 +174,9 @@ def run_provider_benchmark(
         failures: Counter[str] = Counter()
         valid_count = 0
         total_bottlenecks = 0
+        total_input_tokens = 0
+        total_output_tokens = 0
+        spec = _resolve_pricing(provider.name, pricing)
         task_rows: list[dict[str, Any]] = []
 
         for task in tasks:
@@ -142,6 +185,8 @@ def run_provider_benchmark(
                 ensure_ascii=False,
                 allow_nan=False,
             )
+            in_tok = estimate_token_count(SYSTEM_PROMPT) + estimate_token_count(payload)
+            out_tok = 0
             started = time.perf_counter()
             failure_cat: FailureCategory | None = None
             validated: AnalyzeResponse | None = None
@@ -150,10 +195,14 @@ def run_provider_benchmark(
             except Exception:
                 failure_cat = "provider_error"
             else:
+                if isinstance(raw_text, str):
+                    out_tok = estimate_token_count(raw_text)
                 validated, failure_cat = _classify_response(provider.name, raw_text)
 
             elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
             latencies.append(elapsed_ms)
+            total_input_tokens += in_tok
+            total_output_tokens += out_tok
             if validated is not None:
                 valid_count += 1
                 total_bottlenecks += len(validated.bottlenecks)
@@ -166,11 +215,17 @@ def run_provider_benchmark(
                     "valid": validated is not None,
                     "failure_category": failure_cat,
                     "duration_ms": elapsed_ms,
+                    "input_tokens_est": in_tok,
+                    "output_tokens_est": out_tok,
                     "bottleneck_count": len(validated.bottlenecks) if validated else 0,
                 }
             )
 
         sorted_lat = sorted(latencies)
+        total_cost_usd = (total_input_tokens / 1_000_000.0) * spec.input_per_1m_usd + (
+            total_output_tokens / 1_000_000.0
+        ) * spec.output_per_1m_usd
+        cpvr_usd = round(total_cost_usd / valid_count, 6) if valid_count > 0 else None
         provider_reports.append(
             {
                 "provider": provider.name,
@@ -183,15 +238,97 @@ def run_provider_benchmark(
                 "mean_bottlenecks": round(total_bottlenecks / valid_count, 2)
                 if valid_count
                 else 0.0,
+                "input_tokens_est": total_input_tokens,
+                "output_tokens_est": total_output_tokens,
+                "estimated_cost_usd": round(total_cost_usd, 6),
+                "cpvr_usd": cpvr_usd,
                 "failure_breakdown": dict(sorted(failures.items())),
                 "tasks": task_rows,
             }
         )
 
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "task_count": len(tasks),
         "providers": provider_reports,
+    }
+
+
+def detect_benchmark_regression(
+    baseline: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    alpha: float = 0.05,
+    latency_regression_ratio: float = 0.25,
+    bootstrap_samples: int = 400,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Detect statistically significant schema-validity drops or p95 latency regressions."""
+    n1 = int(baseline["tasks_run"])
+    x1 = int(baseline["schema_valid"])
+    n2 = int(candidate["tasks_run"])
+    x2 = int(candidate["schema_valid"])
+    if n1 <= 0 or n2 <= 0:
+        raise ValueError("baseline and candidate must each have tasks_run > 0")
+
+    p1 = x1 / n1
+    p2 = x2 / n2
+    pooled = (x1 + x2) / (n1 + n2)
+    se = math.sqrt(max(0.0, pooled * (1.0 - pooled) * (1.0 / n1 + 1.0 / n2)))
+    if se > 0.0:
+        z_stat = (p2 - p1) / se
+        p_value = math.erfc(abs(z_stat) / math.sqrt(2.0))
+    else:
+        z_stat = 0.0
+        p_value = 1.0
+
+    schema_regressed = (p2 < p1) and (p_value < alpha)
+
+    b_lats = [float(row["duration_ms"]) for row in baseline.get("tasks", [])]
+    c_lats = [float(row["duration_ms"]) for row in candidate.get("tasks", [])]
+    rng = random.Random(seed)
+    deltas: list[float] = []
+    if b_lats and c_lats:
+        for _ in range(bootstrap_samples):
+            sb = sorted(rng.choice(b_lats) for _ in range(len(b_lats)))
+            sc = sorted(rng.choice(c_lats) for _ in range(len(c_lats)))
+            deltas.append(_percentile(sc, 0.95) - _percentile(sb, 0.95))
+        deltas.sort()
+        ci_low = round(deltas[int(0.025 * len(deltas))], 2)
+        ci_high = round(deltas[min(len(deltas) - 1, int(0.975 * len(deltas)))], 2)
+        base_p95 = _percentile(sorted(b_lats), 0.95)
+        cand_p95 = _percentile(sorted(c_lats), 0.95)
+    else:
+        base_p95 = float(baseline.get("p95_latency_ms", 0.0))
+        cand_p95 = float(candidate.get("p95_latency_ms", 0.0))
+        ci_low = round(cand_p95 - base_p95, 2)
+        ci_high = ci_low
+
+    latency_delta = round(cand_p95 - base_p95, 2)
+    threshold_ms = max(10.0, base_p95 * latency_regression_ratio)
+    latency_regressed = ci_low > threshold_ms
+
+    reasons: list[str] = []
+    if schema_regressed:
+        reasons.append(
+            f"schema validity dropped from {p1:.1%} to {p2:.1%} (z={z_stat:.2f}, p={p_value:.4f})"
+        )
+    if latency_regressed:
+        reasons.append(
+            f"p95 latency regressed by +{latency_delta}ms (95% CI [{ci_low}, {ci_high}]ms)"
+        )
+
+    return {
+        "regressed": schema_regressed or latency_regressed,
+        "schema_regressed": schema_regressed,
+        "latency_regressed": latency_regressed,
+        "schema_z_stat": round(z_stat, 4),
+        "schema_p_value": round(p_value, 6),
+        "baseline_p95_ms": base_p95,
+        "candidate_p95_ms": cand_p95,
+        "latency_delta_ms": latency_delta,
+        "latency_ci95_ms": [ci_low, ci_high],
+        "reasons": reasons,
     }
 
 
@@ -202,7 +339,7 @@ def render_benchmark_markdown(report: dict[str, Any]) -> str:
         "",
         f"- **Tasks per provider:** {report['task_count']}",
         "",
-        "| Provider | Valid Rate | p50 (ms) | p95 (ms) | Avg Bottlenecks | Failures |",
+        "| Provider | Valid Rate | p50 (ms) | p95 (ms) | CPVR (USD) | Failures |",
         "|---|---:|---:|---:|---:|---|",
     ]
     for row in report["providers"]:
@@ -211,10 +348,11 @@ def render_benchmark_markdown(report: dict[str, Any]) -> str:
             if row["failure_breakdown"]
             else "none"
         )
+        cpvr = f"${row['cpvr_usd']:.6f}" if row.get("cpvr_usd") is not None else "n/a"
         lines.append(
             f"| `{row['provider']}` | {row['schema_valid']}/{row['tasks_run']} "
             f"({row['schema_valid_rate']:.0%}) | {row['p50_latency_ms']} | "
-            f"{row['p95_latency_ms']} | {row['mean_bottlenecks']} | {fail_str} |"
+            f"{row['p95_latency_ms']} | {cpvr} | {fail_str} |"
         )
     lines.append("")
     return "\n".join(lines)
