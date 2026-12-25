@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from app.config import Settings, get_settings
 from app.load_test import run_concurrent_stress_benchmark
-from app.main import BoundedTokenBucketLimiter, app, rate_limiter
+from app.main import BoundedTokenBucketLimiter, app, enforce_api_guards, rate_limiter
 
 
 def test_chaos_deep_json_bomb_nan_and_invalid_utf8_rejected() -> None:
@@ -63,6 +66,20 @@ def test_chaos_auth_header_fuzzing_and_10k_ip_rate_limiter_memory_cap() -> None:
         ):
             resp = client.get("/traces", headers=bad_headers)
             assert resp.status_code == 401
+
+        # Raw ASGI non-ASCII latin-1 header bytes MUST return 401 (never TypeError 500)
+        raw_req = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/traces",
+                "headers": [(b"x-api-key", b"caf\xe9-non-ascii-key")],
+                "client": ("127.0.0.1", 12345),
+            }
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            enforce_api_guards(raw_req, guarded)
+        assert exc_info.value.status_code == 401
     finally:
         app.dependency_overrides.clear()
         rate_limiter.clear()

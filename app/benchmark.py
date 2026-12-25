@@ -250,6 +250,8 @@ def run_provider_benchmark(
     return {
         "schema_version": "1.1",
         "task_count": len(tasks),
+        "cost_estimation_basis": "utf8_4chars_per_token_approx",
+        "pricing_source": "static_reference_table_not_live_billing",
         "providers": provider_reports,
     }
 
@@ -354,5 +356,10 @@ def render_benchmark_markdown(report: dict[str, Any]) -> str:
             f"({row['schema_valid_rate']:.0%}) | {row['p50_latency_ms']} | "
             f"{row['p95_latency_ms']} | {cpvr} | {fail_str} |"
         )
+    lines.append("")
+    lines.append(
+        "> Note: CPVR uses static reference pricing and a ~4-byte/token UTF-8 approximation "
+        "when providers omit usage counters; it is not live provider billing."
+    )
     lines.append("")
     return "\n".join(lines)
