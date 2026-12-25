@@ -15,7 +15,7 @@ flowchart LR
     TRACE --> OUT["Ranked Bottleneck Report"]
 ```
 
-## Key Capabilities (`v1.0.0`)
+## Key Capabilities (`v1.1.0`)
 
 - **Interactive Web Workbench (`GET /`)**: Try preset real-world operational pipelines (E-Commerce Fulfillment, SaaS CI/CD Release, Enterprise Support Desk) or paste custom workflows with zero frontend build step.
 - **Zero-Key Runnable Demo Mode (`LLM_PROVIDER=demo`)**: Deterministic local heuristic provider (`demo:heuristic-v1`) so anyone can exercise the full API, safety gate, and trace pipeline immediately without configuring external API keys.
@@ -26,7 +26,9 @@ flowchart LR
   - Bounded structured data (`<= 16 KiB`, max depth `8`, max `2,000` JSON nodes).
   - Prompt/data JSON isolation so user text cannot forge prompt delimiters.
   - Strict single-JSON-object decoding and contiguous `1..N` (`3..7`) ranked Pydantic response validation.
-- **Versioned Workflow Telemetry (`app/telemetry.py`, `GET /traces`)**: Records sanitized execution traces (`schema_version: "1.0"`, `trace_id`, latency `duration_ms`, byte counts, safety status, risk flags) in a bounded ring buffer without storing raw secrets.
+- **Versioned Workflow Telemetry (`app/telemetry.py`, `GET /traces`)**: Supports both bounded in-memory ring buffer and persistent SQLite WAL storage (`TRACE_DB_PATH`), indexed filtering (`?provider=...&status=...`), and OpenTelemetry GenAI semantic attribute export (`?format=otel`).
+- **Multi-Provider Benchmarking, CPVR & Regression Gate (`app/benchmark.py`)**: Fairly compares providers on identical tasks, computes Cost-Per-Valid-Response (CPVR), classifies failures (`provider_error`, `malformed_json`, `schema_violation`, etc.), and runs a two-proportion z-test + bootstrap p95 latency shift regression detector.
+- **Optional Production Guards (`app/main.py`, `app/config.py`)**: Constant-time API-key auth (`API_KEY` via `X-API-Key` or `Bearer`, never logged) and a thread-safe bounded LRU token-bucket rate limiter (`RATE_LIMIT_RPM`, `429`).
 
 ## Quickstart (Zero API Keys Required)
 
@@ -80,6 +82,9 @@ See [docs/USE_CASES.md](docs/USE_CASES.md) for additional domain scenarios acros
 | `PROVIDER_TIMEOUT_SECONDS` | Per-request timeout (`5`–`120`s) | `30.0` |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GOOGLE_API_KEY` / `GROQ_API_KEY` | Provider credentials (only required for the selected remote provider) | `None` |
 | `OLLAMA_BASE_URL` | Validated HTTP(S) Ollama host URL | `http://localhost:11434` |
+| `TRACE_DB_PATH` | Optional SQLite WAL path for persistent traces (empty = in-memory ring buffer) | `""` |
+| `API_KEY` | Optional API key enforced via constant-time comparison on `/analyze` and `/traces` | `None` |
+| `RATE_LIMIT_RPM` | Optional per-client requests-per-minute limit (`0` disables) | `0` |
 
 ## Testing & Code Quality
 

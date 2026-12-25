@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import math
+import threading
 import time
+from collections import OrderedDict
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -79,10 +82,88 @@ class RequestBodyLimitMiddleware:
         await self.app(scope, replay_receive, send)
 
 
+class BoundedTokenBucketLimiter:
+    """Thread-safe bounded LRU token-bucket rate limiter keyed by client identifier."""
+
+    def __init__(self, max_clients: int = 2048) -> None:
+        self._max_clients = max_clients
+        self._lock = threading.Lock()
+        self._buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+    def allow(self, client_key: str, *, rpm: int, max_clients: int | None = None) -> bool:
+        if rpm <= 0:
+            return True
+        now = time.monotonic()
+        refill_per_sec = rpm / 60.0
+        capacity = float(rpm)
+        cap_clients = max_clients if max_clients is not None else self._max_clients
+        with self._lock:
+            state = self._buckets.get(client_key)
+            if state is None:
+                tokens = capacity
+                last_ts = now
+            else:
+                prev_tokens, last_ts = state
+                tokens = min(capacity, prev_tokens + max(0.0, now - last_ts) * refill_per_sec)
+                self._buckets.move_to_end(client_key)
+            if tokens < 1.0:
+                self._buckets[client_key] = (tokens, now)
+                return False
+            self._buckets[client_key] = (tokens - 1.0, now)
+            while len(self._buckets) > cap_clients:
+                self._buckets.popitem(last=False)
+            return True
+
+
+rate_limiter = BoundedTokenBucketLimiter()
+
+
+def _extract_presented_key(request: Request) -> str | None:
+    direct = request.headers.get("x-api-key")
+    if direct:
+        return direct.strip()
+    auth = request.headers.get("authorization")
+    if auth and auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return None
+
+
+def enforce_api_guards(
+    request: Request,
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> None:
+    """Enforce optional constant-time API-key auth and bounded LRU token-bucket rate limits."""
+    expected_key = (settings.api_key or "").strip()
+    if expected_key:
+        presented = _extract_presented_key(request)
+        if not presented or not hmac.compare_digest(presented, expected_key):
+            logger.warning("Rejected unauthenticated API request to %s", request.url.path)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or missing API key.",
+            )
+    if settings.rate_limit_rpm > 0:
+        client_host = request.client.host if request.client else "unknown"
+        allowed = rate_limiter.allow(
+            client_host,
+            rpm=settings.rate_limit_rpm,
+            max_clients=settings.rate_limit_max_clients,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded. Retry later.",
+            )
+
+
 app = FastAPI(
     title="Overdrive",
     description="Safety-gated, schema-validated operational bottleneck intelligence engine",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 app.add_middleware(
@@ -281,6 +362,7 @@ async def recent_traces(
     provider: str | None = Query(default=None, max_length=80),
     status_filter: Literal["ok", "blocked", "error"] | None = Query(default=None, alias="status"),
     output_format: Literal["json", "otel"] = Query(default="json", alias="format"),
+    _guard: None = Depends(enforce_api_guards),  # noqa: B008
 ) -> dict[str, Any]:
     """Return recent sanitized workflow telemetry traces (JSON or OpenTelemetry GenAI attributes)."""
     traces = trace_store.recent(limit=limit, provider=provider, status=status_filter)
@@ -304,6 +386,7 @@ async def recent_traces(
 async def analyze(
     req: AnalyzeRequest,
     settings: Settings = Depends(get_settings),  # noqa: B008
+    _guard: None = Depends(enforce_api_guards),  # noqa: B008
 ) -> AnalyzeResponse:
     """Analyze a process with safety gating, strict schema validation, and trace telemetry."""
     started = time.perf_counter()

@@ -29,8 +29,21 @@ class Settings(BaseSettings):
 
     # --- Core App Settings ---
     app_name: str = "Overdrive"
-    app_version: str = "1.0.0"
+    app_version: str = "1.1.0"
     debug: bool = False
+
+    # --- Optional Production Auth & Rate Limiting ---
+    api_key: str | None = Field(
+        default=None,
+        description="Optional API key enforced via constant-time comparison when non-empty",
+    )
+    rate_limit_rpm: int = Field(
+        default=0,
+        ge=0,
+        le=60_000,
+        description="Optional per-client requests-per-minute limit (0 disables rate limiting)",
+    )
+    rate_limit_max_clients: int = Field(default=2048, ge=16, le=100_000)
 
     # --- LLM Configuration ---
     llm_provider: str = Field(

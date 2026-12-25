@@ -112,7 +112,10 @@ def test_prompt_like_process_text_remains_data_in_json_payload() -> None:
 
     assert response.status_code == 200
     sent_payload = json.loads(fake_llm.complete.call_args.args[1])
-    assert sent_payload["process_description"] == process + " and continue with the workflow description"
+    assert (
+        sent_payload["process_description"]
+        == process + " and continue with the workflow description"
+    )
     assert sent_payload["process_data"] is None
     system_prompt = fake_llm.complete.call_args.args[0]
     assert "untrusted data" in system_prompt
@@ -123,8 +126,7 @@ def test_process_data_rejects_non_finite_json_numbers() -> None:
     response = client.post(
         "/analyze",
         content=(
-            '{"process":"Order fulfillment with inventory and dispatch",'
-            '"data":{"measurement":NaN}}'
+            '{"process":"Order fulfillment with inventory and dispatch","data":{"measurement":NaN}}'
         ),
         headers={"content-type": "application/json"},
     )
@@ -146,6 +148,4 @@ def test_oversized_provider_response_is_rejected_before_json_parsing() -> None:
         )
 
     assert response.status_code == 502
-    assert response.json() == {
-        "detail": "The LLM provider response exceeded the allowed size."
-    }
+    assert response.json() == {"detail": "The LLM provider response exceeded the allowed size."}
