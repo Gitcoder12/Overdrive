@@ -140,7 +140,9 @@ def enforce_api_guards(
     expected_key = (settings.api_key or "").strip()
     if expected_key:
         presented = _extract_presented_key(request)
-        if not presented or not hmac.compare_digest(presented, expected_key):
+        if not presented or not hmac.compare_digest(
+            presented.encode("utf-8"), expected_key.encode("utf-8")
+        ):
             logger.warning("Rejected unauthenticated API request to %s", request.url.path)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
