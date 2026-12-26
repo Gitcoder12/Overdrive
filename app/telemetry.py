@@ -191,8 +191,15 @@ class SQLiteTraceStore:
         clauses: list[str] = []
         params: list[object] = []
         if provider is not None:
-            clauses.append("LOWER(provider) LIKE ?")
-            params.append(provider.strip().lower() + "%")
+            escaped = (
+                provider.strip()
+                .lower()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            clauses.append("LOWER(provider) LIKE ? ESCAPE '\\'")
+            params.append(escaped + "%")
         if status is not None:
             clauses.append("status = ?")
             params.append(status)

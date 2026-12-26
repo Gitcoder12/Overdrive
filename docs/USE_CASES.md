@@ -136,9 +136,10 @@ Example request:
 
 ## How to use these examples
 
-1. Start Overdrive with `uvicorn app.main:app --reload`.
-2. Open `http://127.0.0.1:8000/docs`.
-3. Select `POST /analyze`, paste one example request body, and execute it.
+1. Start Overdrive in zero-key demo mode with `LLM_PROVIDER=demo uvicorn app.main:app --reload` (or `make demo`).
+   For a live AI model, configure your provider key in `.env` and run `uvicorn app.main:app --reload`.
+2. Open the interactive workbench at `http://127.0.0.1:8000/` (or the OpenAPI UI at `http://127.0.0.1:8000/docs`).
+3. Pick a preset or paste any process description and optional metrics JSON above, then click **3. Analyze Bottlenecks** (or execute `POST /analyze` in `/docs`).
 4. Inspect the ranked bottlenecks and validate each claim against operational
    records before changing the process.
 

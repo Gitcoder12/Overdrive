@@ -23,6 +23,8 @@ from app.llm import LLMProvider, get_provider
 from app.safety import evaluate_request_safety
 from app.telemetry import (
     TRACE_SCHEMA_VERSION,
+    SQLiteTraceStore,
+    TraceStore,
     WorkflowTrace,
     to_otel_genai_attributes,
     trace_store,
@@ -315,7 +317,8 @@ hypotheses that require investigation. Do not invent measurements, sources,
 benchmarks, savings, or ROI. Use "Requires measurement" when the supplied
 evidence does not support a defensible estimate.
 
-Return ONLY one valid JSON object with this format:
+Return ONLY one valid JSON object with this format (no markdown code fences,
+no ```json wrapper, and no leading or trailing prose):
 {
   "bottlenecks": [
     {
@@ -332,12 +335,61 @@ Return ONLY one valid JSON object with this format:
 }
 
 Rules:
+- Return raw JSON only — never wrap output in markdown code fences (```) or add surrounding text.
 - Rank from highest impact to lowest, starting at 1 with no gaps.
 - severity must be one of: high, medium, low.
 - confidence is a numeric float between 0.0 and 1.0.
 - Return 3 to 7 bottlenecks.
 - Never present model-generated hypotheses as measured facts.
 """
+
+_REMOTE_PROVIDER_KEYS: dict[str, tuple[str, str]] = {
+    "anthropic": ("ANTHROPIC_API_KEY", "anthropic_api_key"),
+    "openai": ("OPENAI_API_KEY", "openai_api_key"),
+    "google": ("GOOGLE_API_KEY", "google_api_key"),
+    "groq": ("GROQ_API_KEY", "groq_api_key"),
+}
+
+_sqlite_store_lock = threading.Lock()
+_sqlite_store_key: tuple[str, int] | None = None
+_sqlite_store: SQLiteTraceStore | None = None
+
+
+def _resolve_trace_store(settings: Settings) -> TraceStore | SQLiteTraceStore:
+    """Return SQLiteTraceStore when TRACE_DB_PATH is set, otherwise the in-memory trace_store."""
+    global _sqlite_store_key, _sqlite_store
+    cleaned_path = settings.trace_db_path.strip()
+    if not cleaned_path:
+        return trace_store
+    key = (cleaned_path, settings.trace_max_rows)
+    with _sqlite_store_lock:
+        if _sqlite_store is not None and _sqlite_store_key == key:
+            return _sqlite_store
+        if _sqlite_store is not None:
+            _sqlite_store.close()
+        _sqlite_store = SQLiteTraceStore(cleaned_path, max_rows=settings.trace_max_rows)
+        _sqlite_store_key = key
+        return _sqlite_store
+
+
+def _provider_readiness(settings: Settings) -> tuple[bool, str]:
+    """Return whether the configured LLM provider is ready and an actionable setup hint if not."""
+    provider = settings.llm_provider.strip().lower()
+    if provider in {"demo", "ollama"}:
+        return True, ""
+    if provider in _REMOTE_PROVIDER_KEYS:
+        env_var, attr_name = _REMOTE_PROVIDER_KEYS[provider]
+        api_key = getattr(settings, attr_name, None)
+        if isinstance(api_key, str) and api_key.strip():
+            return True, ""
+        return (
+            False,
+            f"Set {env_var} in .env for {provider}, or start with LLM_PROVIDER=demo (make demo) to try Overdrive without an API key.",
+        )
+    return (
+        False,
+        f"Unsupported LLM_PROVIDER '{provider}'. Choose anthropic, openai, google, groq, ollama, or start with LLM_PROVIDER=demo (make demo).",
+    )
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -347,14 +399,19 @@ async def workbench() -> HTMLResponse:
 
 
 @app.get("/health")
-async def health(settings: Settings = Depends(get_settings)) -> dict[str, str]:  # noqa: B008
-    """Health check and active provider."""
+async def health(settings: Settings = Depends(get_settings)) -> dict[str, str | bool]:  # noqa: B008
+    """Health check, active provider, and truthful readiness metadata."""
+    provider_ready, provider_setup_hint = _provider_readiness(settings)
     return {
         "status": "ok",
         "service": "overdrive",
         "version": settings.app_version,
         "provider": settings.llm_provider,
         "action_mode": "advisory_only",
+        "provider_ready": provider_ready,
+        "provider_setup_hint": provider_setup_hint,
+        "demo_mode": settings.llm_provider == "demo",
+        "auth_required": bool((settings.api_key or "").strip()),
     }
 
 
@@ -364,10 +421,12 @@ async def recent_traces(
     provider: str | None = Query(default=None, max_length=80),
     status_filter: Literal["ok", "blocked", "error"] | None = Query(default=None, alias="status"),
     output_format: Literal["json", "otel"] = Query(default="json", alias="format"),
+    settings: Settings = Depends(get_settings),  # noqa: B008
     _guard: None = Depends(enforce_api_guards),  # noqa: B008
 ) -> dict[str, Any]:
     """Return recent sanitized workflow telemetry traces (JSON or OpenTelemetry GenAI attributes)."""
-    traces = trace_store.recent(limit=limit, provider=provider, status=status_filter)
+    store = _resolve_trace_store(settings)
+    traces = store.recent(limit=limit, provider=provider, status=status_filter)
     if output_format == "otel":
         return {
             "schema_version": TRACE_SCHEMA_VERSION,
@@ -392,6 +451,7 @@ async def analyze(
 ) -> AnalyzeResponse:
     """Analyze a process with safety gating, strict schema validation, and trace telemetry."""
     started = time.perf_counter()
+    store = _resolve_trace_store(settings)
 
     # JSON encoding preserves the boundary even when process text contains
     # strings that resemble XML tags or prompt delimiters.
@@ -406,7 +466,7 @@ async def analyze(
     )
     safety = evaluate_request_safety(req.process, serialized_data)
     if not safety.allowed:
-        trace_store.record(
+        store.record(
             WorkflowTrace(
                 provider=settings.llm_provider,
                 safety_status=safety.status,
@@ -424,7 +484,7 @@ async def analyze(
         )
 
     def _record_error_trace(provider_label: str, output_bytes: int = 0) -> None:
-        trace_store.record(
+        store.record(
             WorkflowTrace(
                 provider=provider_label,
                 safety_status=safety.status,
@@ -464,6 +524,7 @@ async def analyze(
 
     if not isinstance(text, str):
         logger.error("LLM provider %s returned a non-text response", llm.name)
+        _record_error_trace(llm.name)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider returned a non-text response.",
@@ -473,6 +534,7 @@ async def analyze(
         response_bytes = len(text.encode("utf-8"))
     except UnicodeEncodeError as exc:
         logger.warning("LLM provider %s returned invalid UTF-8 text", llm.name)
+        _record_error_trace(llm.name)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider returned invalid text.",
@@ -483,6 +545,7 @@ async def analyze(
             llm.name,
             MAX_LLM_RESPONSE_BYTES,
         )
+        _record_error_trace(llm.name, output_bytes=response_bytes)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider response exceeded the allowed size.",
@@ -491,6 +554,7 @@ async def analyze(
     start_idx = text.find("{")
     if start_idx == -1:
         logger.error("LLM provider %s returned no JSON object", llm.name)
+        _record_error_trace(llm.name, output_bytes=response_bytes)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider returned no JSON object.",
@@ -498,6 +562,7 @@ async def analyze(
 
     if text[:start_idx].strip():
         logger.warning("LLM provider %s returned leading non-JSON content", llm.name)
+        _record_error_trace(llm.name, output_bytes=response_bytes)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider response must contain only one JSON object.",
@@ -507,6 +572,7 @@ async def analyze(
         parsed, end_idx = json.JSONDecoder().raw_decode(text[start_idx:])
     except json.JSONDecodeError as exc:
         logger.warning("LLM provider %s returned malformed JSON", llm.name)
+        _record_error_trace(llm.name, output_bytes=response_bytes)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider returned malformed JSON.",
@@ -514,6 +580,7 @@ async def analyze(
 
     if text[start_idx + end_idx :].strip():
         logger.warning("LLM provider %s returned trailing non-JSON content", llm.name)
+        _record_error_trace(llm.name, output_bytes=response_bytes)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider response must contain only one JSON object.",
@@ -521,6 +588,7 @@ async def analyze(
 
     if not isinstance(parsed, dict):
         logger.warning("LLM provider %s returned a non-object JSON value", llm.name)
+        _record_error_trace(llm.name, output_bytes=response_bytes)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The LLM provider response must be a JSON object.",
@@ -546,5 +614,5 @@ async def analyze(
         output_bytes=response_bytes,
         bottleneck_count=len(validated.bottlenecks),
     )
-    trace_store.record(trace)
+    store.record(trace)
     return validated.model_copy(update={"trace": trace})
