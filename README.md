@@ -59,6 +59,25 @@ docker build -t overdrive .
 docker run -p 8000:8000 -e LLM_PROVIDER=demo overdrive
 ```
 
+## Windows PowerShell quickstart (zero API keys)
+
+After activating the virtual environment and installing the development dependencies, select the built-in demo provider in the **same PowerShell session**:
+
+```powershell
+$env:LLM_PROVIDER = "demo"
+python -m uvicorn app.main:app --reload
+```
+
+Then open `http://127.0.0.1:8000/`, choose one of the preset workflows, and select **Analyze Bottlenecks**. The demo returns a deterministic heuristic report and trace; it does not call a paid provider.
+
+For macOS/Linux, the equivalent launch command is:
+
+```bash
+LLM_PROVIDER=demo python -m uvicorn app.main:app --reload
+```
+
+If you see a missing-provider-credential error, check that `LLM_PROVIDER` is set to `demo` in the terminal session that launches Uvicorn. Do not add a real API key just to try the demo.
+
 ## API Usage
 
 ```bash
