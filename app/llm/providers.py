@@ -141,31 +141,32 @@ class OllamaProvider(LLMProvider):
     """Local Ollama (no API key, runs on your machine)."""
 
     def __init__(self, settings: Settings) -> None:
-        import httpx
-
         self._base_url = settings.ollama_base_url.rstrip("/")
         self._model = settings.llm_model or "llama3.1"
-        self._client = httpx.Client(timeout=settings.provider_timeout_seconds)
+        self._timeout = settings.provider_timeout_seconds
 
     @property
     def name(self) -> str:
         return f"ollama:{self._model}"
 
     def complete(self, system: str, user: str, max_tokens: int) -> str:
-        response = self._client.post(
-            f"{self._base_url}/api/chat",
-            json={
-                "model": self._model,
-                "stream": False,
-                "options": {"num_predict": max_tokens},
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            },
-        )
-        response.raise_for_status()
-        message = response.json().get("message", {})
+        import httpx
+
+        with httpx.Client(timeout=self._timeout) as client:
+            response = client.post(
+                f"{self._base_url}/api/chat",
+                json={
+                    "model": self._model,
+                    "stream": False,
+                    "options": {"num_predict": max_tokens},
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                },
+            )
+            response.raise_for_status()
+            message = response.json().get("message", {})
         content = message.get("content", "") if isinstance(message, dict) else ""
         return content if isinstance(content, str) else ""
 
