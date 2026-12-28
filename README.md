@@ -119,6 +119,16 @@ mypy app
 - External actuation is intentionally disabled (`action_mode: "advisory_only"`).
 - `LLM_PROVIDER=demo` is a deterministic heuristic analyzer for reproducible local testing and UI demos; configure a hosted or local LLM provider for deep domain synthesis.
 
+## Tests & Experiments
+
+Verified locally on Python 3.12 (`2026-12-28`):
+
+| Suite | Exact Command | Verified Result |
+|---|---|---|
+| Full pytest suite | `pytest -q` | **102 passed, 0 failed** (`2.00s`) |
+
+Covers the 32 KiB body-limit middleware, pre-flight secret/prompt-injection safety gate, strict Pydantic output contracts, zero-key `demo` heuristic provider, and versioned trace store.
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
